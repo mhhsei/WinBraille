@@ -1,0 +1,24 @@
+# Logs, diagnostics & test reports
+*.log
+BKey.log
+braille_diag.log
+debug.txt
+sendinput_test.txt
+test_report*.txt
+
+# Machine-specific config
+BKey.ini
+
+# Compiled binaries & archives
+*.exe
+*.zip
+*.o
+*.obj
+
+# Python cache & legacy reverse-engineering helpers
+__pycache__/
+*.pyc
+find_imm.py
+find_imm_calls.py
+find_thunk_calls.py
+win_braille/
