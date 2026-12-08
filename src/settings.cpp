@@ -1,6 +1,156 @@
 #include "settings.h"
+#include "logger.h"
 #include <windows.h>
 #include <shlwapi.h>
+#include <sddl.h>
+#include <vector>
+
+namespace {
+
+constexpr const wchar_t* kTaskName = L"WinBraille";
+constexpr const wchar_t* kRunRegPath = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+
+std::wstring GetSchtasksPath() {
+    wchar_t sysDir[MAX_PATH] = { 0 };
+    UINT len = GetSystemDirectoryW(sysDir, MAX_PATH);
+    if (len > 0 && len < MAX_PATH) {
+        return std::wstring(sysDir) + L"\\schtasks.exe";
+    }
+    return L"schtasks.exe";
+}
+
+bool RunSchtasks(const std::wstring& args, DWORD* outExitCode = nullptr) {
+    std::wstring cmdLine = L"\"" + GetSchtasksPath() + L"\" " + args;
+    std::vector<wchar_t> cmdBuf(cmdLine.begin(), cmdLine.end());
+    cmdBuf.push_back(L'\0');
+
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(NULL, cmdBuf.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+        if (outExitCode) *outExitCode = GetLastError();
+        return false;
+    }
+
+    DWORD waitRes = WaitForSingleObject(pi.hProcess, 8000);
+    DWORD exitCode = 1;
+    if (waitRes == WAIT_OBJECT_0) {
+        GetExitCodeProcess(pi.hProcess, &exitCode);
+    } else {
+        TerminateProcess(pi.hProcess, 1);
+    }
+
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+
+    if (outExitCode) *outExitCode = exitCode;
+    return (waitRes == WAIT_OBJECT_0 && exitCode == 0);
+}
+
+std::wstring GetCurrentUserSid() {
+    HANDLE hToken = NULL;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &hToken)) {
+        return L"";
+    }
+
+    DWORD size = 0;
+    GetTokenInformation(hToken, TokenUser, NULL, 0, &size);
+    if (size == 0) {
+        CloseHandle(hToken);
+        return L"";
+    }
+
+    std::vector<BYTE> buffer(size);
+    if (!GetTokenInformation(hToken, TokenUser, buffer.data(), size, &size)) {
+        CloseHandle(hToken);
+        return L"";
+    }
+
+    TOKEN_USER* user = reinterpret_cast<TOKEN_USER*>(buffer.data());
+    LPWSTR sidStr = NULL;
+    std::wstring result;
+    if (ConvertSidToStringSidW(user->User.Sid, &sidStr) && sidStr) {
+        result = sidStr;
+        LocalFree(sidStr);
+    }
+    CloseHandle(hToken);
+    return result;
+}
+
+std::wstring XmlEscape(const std::wstring& s) {
+    std::wstring out;
+    out.reserve(s.size() + 16);
+    for (wchar_t ch : s) {
+        switch (ch) {
+            case L'&':  out += L"&amp;"; break;
+            case L'<':  out += L"&lt;"; break;
+            case L'>':  out += L"&gt;"; break;
+            case L'"':  out += L"&quot;"; break;
+            case L'\'': out += L"&apos;"; break;
+            default:    out.push_back(ch); break;
+        }
+    }
+    return out;
+}
+
+bool HasLegacyRunRegistryEntry() {
+    HKEY hKey = NULL;
+    LONG res = RegOpenKeyExW(HKEY_CURRENT_USER, kRunRegPath, 0, KEY_READ, &hKey);
+    if (res != ERROR_SUCCESS) return false;
+
+    DWORD type = 0;
+    DWORD size = 0;
+    bool found = (RegQueryValueExW(hKey, L"WinBraille", NULL, &type, NULL, &size) == ERROR_SUCCESS) ||
+                 (RegQueryValueExW(hKey, L"BKey_Standalone", NULL, &type, NULL, &size) == ERROR_SUCCESS);
+    RegCloseKey(hKey);
+    return found;
+}
+
+void RemoveLegacyRunRegistryEntries() {
+    HKEY hKey = NULL;
+    LONG res = RegOpenKeyExW(HKEY_CURRENT_USER, kRunRegPath, 0, KEY_WRITE, &hKey);
+    if (res != ERROR_SUCCESS) return;
+
+    RegDeleteValueW(hKey, L"WinBraille");
+    RegDeleteValueW(hKey, L"BKey_Standalone");
+    RegCloseKey(hKey);
+}
+
+bool WriteUtf16XmlTempFile(const std::wstring& xml, std::wstring& outPath) {
+    wchar_t tempDir[MAX_PATH] = { 0 };
+    DWORD dirLen = GetTempPathW(MAX_PATH, tempDir);
+    if (dirLen == 0 || dirLen >= MAX_PATH) return false;
+
+    wchar_t tempFile[MAX_PATH] = { 0 };
+    if (GetTempFileNameW(tempDir, L"wbt", 0, tempFile) == 0) return false;
+
+    HANDLE hFile = CreateFileW(tempFile, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, NULL);
+    if (hFile == INVALID_HANDLE_VALUE) {
+        DeleteFileW(tempFile);
+        return false;
+    }
+
+    const wchar_t bom = 0xFEFF;
+    DWORD written = 0;
+    BOOL ok = WriteFile(hFile, &bom, sizeof(bom), &written, NULL);
+    if (ok && !xml.empty()) {
+        ok = WriteFile(hFile, xml.data(), static_cast<DWORD>(xml.size() * sizeof(wchar_t)), &written, NULL);
+    }
+    CloseHandle(hFile);
+
+    if (!ok) {
+        DeleteFileW(tempFile);
+        return false;
+    }
+
+    outPath = tempFile;
+    return true;
+}
+
+} // namespace
 
 Settings& Settings::Instance() {
     static Settings instance;
@@ -19,44 +169,103 @@ void Settings::Init(const std::wstring& exeDir) {
 }
 
 bool Settings::IsAutoStartEnabled() const {
-    HKEY hKey = NULL;
-    LONG res = RegOpenKeyExW(HKEY_CURRENT_USER,
-                             L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-                             0, KEY_READ, &hKey);
-    if (res != ERROR_SUCCESS) return false;
-
-    wchar_t buf[MAX_PATH] = { 0 };
-    DWORD dwType = REG_SZ;
-    DWORD dwSize = sizeof(buf);
-    res = RegQueryValueExW(hKey, L"WinBraille", NULL, &dwType, (LPBYTE)buf, &dwSize);
-    if (res != ERROR_SUCCESS) {
-        res = RegQueryValueExW(hKey, L"BKey_Standalone", NULL, &dwType, (LPBYTE)buf, &dwSize);
-    }
-    RegCloseKey(hKey);
-
-    return (res == ERROR_SUCCESS);
+    return RunSchtasks(std::wstring(L"/Query /TN \"") + kTaskName + L"\"");
 }
 
 bool Settings::SetAutoStart(bool enable) {
-    HKEY hKey = NULL;
-    LONG res = RegOpenKeyExW(HKEY_CURRENT_USER,
-                             L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-                             0, KEY_WRITE, &hKey);
-    if (res != ERROR_SUCCESS) return false;
+    if (!enable) {
+        RemoveLegacyRunRegistryEntries();
+        if (!IsAutoStartEnabled()) return true;
 
-    // Clean up old BKey_Standalone entry if present
-    RegDeleteValueW(hKey, L"BKey_Standalone");
-
-    if (enable) {
-        std::wstring quotedPath = L"\"" + m_exePath + L"\"";
-        res = RegSetValueExW(hKey, L"WinBraille", 0, REG_SZ,
-                             (const BYTE*)quotedPath.c_str(),
-                             (DWORD)((quotedPath.length() + 1) * sizeof(wchar_t)));
-    } else {
-        res = RegDeleteValueW(hKey, L"WinBraille");
+        DWORD exitCode = 0;
+        bool ok = RunSchtasks(std::wstring(L"/Delete /TN \"") + kTaskName + L"\" /F", &exitCode);
+        Logger::Instance().LogFormat("CONFIG", "AutoStart task delete: ok=%d exitCode=%lu", ok ? 1 : 0, exitCode);
+        return ok;
     }
-    RegCloseKey(hKey);
-    return (res == ERROR_SUCCESS);
+
+    std::wstring sid = GetCurrentUserSid();
+    if (sid.empty()) {
+        Logger::Instance().Log("CONFIG", "AutoStart task create failed: empty user SID");
+        return false;
+    }
+
+    std::wstring escapedSid = XmlEscape(sid);
+    std::wstring escapedExe = XmlEscape(m_exePath);
+    std::wstring escapedDir = XmlEscape(m_exeDir);
+
+    std::wstring xml =
+        L"<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n"
+        L"<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n"
+        L"  <Triggers>\r\n"
+        L"    <LogonTrigger>\r\n"
+        L"      <Enabled>true</Enabled>\r\n"
+        L"      <UserId>" + escapedSid + L"</UserId>\r\n"
+        L"    </LogonTrigger>\r\n"
+        L"  </Triggers>\r\n"
+        L"  <Principals>\r\n"
+        L"    <Principal id=\"Author\">\r\n"
+        L"      <UserId>" + escapedSid + L"</UserId>\r\n"
+        L"      <LogonType>InteractiveToken</LogonType>\r\n"
+        L"      <RunLevel>HighestAvailable</RunLevel>\r\n"
+        L"    </Principal>\r\n"
+        L"  </Principals>\r\n"
+        L"  <Settings>\r\n"
+        L"    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n"
+        L"    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n"
+        L"    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n"
+        L"    <AllowHardTerminate>false</AllowHardTerminate>\r\n"
+        L"    <StartWhenAvailable>false</StartWhenAvailable>\r\n"
+        L"    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\r\n"
+        L"    <IdleSettings>\r\n"
+        L"      <StopOnIdleEnd>false</StopOnIdleEnd>\r\n"
+        L"      <RestartOnIdle>false</RestartOnIdle>\r\n"
+        L"    </IdleSettings>\r\n"
+        L"    <AllowStartOnDemand>true</AllowStartOnDemand>\r\n"
+        L"    <Enabled>true</Enabled>\r\n"
+        L"    <Hidden>false</Hidden>\r\n"
+        L"    <RunOnlyIfIdle>false</RunOnlyIfIdle>\r\n"
+        L"    <WakeToRun>false</WakeToRun>\r\n"
+        L"    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\r\n"
+        L"    <Priority>5</Priority>\r\n"
+        L"  </Settings>\r\n"
+        L"  <Actions Context=\"Author\">\r\n"
+        L"    <Exec>\r\n"
+        L"      <Command>&quot;" + escapedExe + L"&quot;</Command>\r\n"
+        L"      <WorkingDirectory>" + escapedDir + L"</WorkingDirectory>\r\n"
+        L"    </Exec>\r\n"
+        L"  </Actions>\r\n"
+        L"</Task>\r\n";
+
+    std::wstring tempXmlPath;
+    if (!WriteUtf16XmlTempFile(xml, tempXmlPath)) {
+        Logger::Instance().Log("CONFIG", "AutoStart task create failed: could not write temp XML");
+        return false;
+    }
+
+    DWORD exitCode = 0;
+    std::wstring args = std::wstring(L"/Create /TN \"") + kTaskName + L"\" /XML \"" + tempXmlPath + L"\" /F";
+    bool ok = RunSchtasks(args, &exitCode);
+    DeleteFileW(tempXmlPath.c_str());
+
+    if (ok) {
+        RemoveLegacyRunRegistryEntries();
+    }
+    Logger::Instance().LogFormat("CONFIG", "AutoStart task create: ok=%d exitCode=%lu", ok ? 1 : 0, exitCode);
+    return ok;
+}
+
+bool Settings::MigrateLegacyAutoStartIfNeeded() {
+    if (!HasLegacyRunRegistryEntry()) {
+        return false;
+    }
+    if (IsAutoStartEnabled()) {
+        RemoveLegacyRunRegistryEntries();
+        Logger::Instance().Log("CONFIG", "Removed legacy Run registry entry (scheduled task already exists)");
+        return true;
+    }
+    bool ok = SetAutoStart(true);
+    Logger::Instance().LogFormat("CONFIG", "Migrated legacy Run registry entry to Task Scheduler: ok=%d", ok ? 1 : 0);
+    return ok;
 }
 
 bool Settings::IsLogEnabled() const {

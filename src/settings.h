@@ -9,6 +9,7 @@ public:
 
     bool IsAutoStartEnabled() const;
     bool SetAutoStart(bool enable);
+    bool MigrateLegacyAutoStartIfNeeded();
 
     bool IsLogEnabled() const;
     void SetLogEnabled(bool enable);

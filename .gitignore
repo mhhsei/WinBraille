@@ -14,6 +14,7 @@ BKey.ini
 *.zip
 *.o
 *.obj
+*.res
 
 # Python cache & legacy reverse-engineering helpers
 __pycache__/

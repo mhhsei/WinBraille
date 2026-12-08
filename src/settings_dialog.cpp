@@ -320,8 +320,11 @@ static LRESULT CALLBACK SettingsDlgProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
                 Settings::Instance().SetSoundEnabled(newSound);
                 Settings::Instance().SetSpeechEnabled(newSpeech);
                 Settings::Instance().SetReadTypingEnabled(newReadTyping);
-                Settings::Instance().SetAutoStart(newAutoStart);
+                bool autoStartOk = Settings::Instance().SetAutoStart(newAutoStart);
                 Settings::Instance().SetLogEnabled(newLogging);
+                if (!autoStartOk) {
+                    MessageBoxW(hWnd, L"無法更新開機自動啟動排程，請確認 WinBraille 是以系統管理員身分執行。", L"提示", MB_OK | MB_ICONWARNING);
+                }
                 BrailleDeviceDetector::Instance().RequestAsyncRefresh();
                 BrailleDisplayBridge::Instance().Reset();
                 Settings::Instance().SetDefaultEnglishMode(newDefEng);

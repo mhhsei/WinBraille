@@ -385,6 +385,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR pCmdLine
         return 0;
     }
 
+    Settings::Instance().MigrateLegacyAutoStartIfNeeded();
+
     SoundPlayer::Instance().Init(exeDir);
     SpeechAnnouncer::Instance().Init();
     BrailleEngine::Instance().Init(exeDir + L"\\BKey.ini", exeDir + L"\\tables");
