@@ -320,6 +320,40 @@ void Settings::SetDefaultEnglishMode(bool isEnglish) {
     WritePrivateProfileStringW(L"General", L"DefaultMode", isEnglish ? L"English" : L"Chinese", m_iniPath.c_str());
 }
 
+int Settings::GetBrowseModeAction() const {
+    int val = GetPrivateProfileIntW(L"General", L"BrowseModeAction", 2, m_iniPath.c_str());
+    if (val < 0 || val > 2) return 2;
+    return val;
+}
+
+void Settings::SetBrowseModeAction(int action) {
+    if (action < 0 || action > 2) action = 2;
+    wchar_t buf[16] = { 0 };
+    swprintf_s(buf, L"%d", action);
+    WritePrivateProfileStringW(L"General", L"BrowseModeAction", buf, m_iniPath.c_str());
+}
+
+int Settings::GetScreenReaderProfile() const {
+    int val = GetPrivateProfileIntW(L"General", L"ScreenReaderProfile", 0, m_iniPath.c_str());
+    if (val < 0 || val > 2) return 0;
+    return val;
+}
+
+void Settings::SetScreenReaderProfile(int profile) {
+    if (profile < 0 || profile > 2) profile = 0;
+    wchar_t buf[16] = { 0 };
+    swprintf_s(buf, L"%d", profile);
+    WritePrivateProfileStringW(L"General", L"ScreenReaderProfile", buf, m_iniPath.c_str());
+}
+
+bool Settings::IsAutoUpdateCheckEnabled() const {
+    return GetPrivateProfileIntW(L"General", L"AutoCheckUpdate", 1, m_iniPath.c_str()) != 0;
+}
+
+void Settings::SetAutoUpdateCheckEnabled(bool enable) {
+    WritePrivateProfileStringW(L"General", L"AutoCheckUpdate", enable ? L"1" : L"0", m_iniPath.c_str());
+}
+
 bool Settings::IsBrailleDisplayFallbackEnabled() const {
     return GetPrivateProfileIntW(L"BrailleDisplay", L"FallbackAlwaysListen", 0, m_iniPath.c_str()) != 0;
 }

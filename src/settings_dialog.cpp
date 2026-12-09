@@ -6,6 +6,7 @@
 #include "braille_calibration_dialog.h"
 #include "braille_display_bridge.h"
 #include "braille_device_detector.h"
+#include "screen_reader_context.h"
 #include <shellapi.h>
 #include <commdlg.h>
 
@@ -23,6 +24,12 @@
 #define IDC_CHK_READTYPING     112
 #define IDC_LBL_BRAILLE_STATUS 113
 #define IDC_BTN_CALIBRATE      114
+#define IDC_CMB_BROWSE_ACTION  115
+#define IDC_CMB_SR_PROFILE     116
+#define IDC_CHK_AUTOUPDATE     117
+#define IDC_BTN_CHECK_UPDATE   118
+
+#define WM_APP_CHECK_UPDATE_MANUAL (WM_APP + 9)
 
 static HWND g_hDlg = NULL;
 static HWND g_hChkSound = NULL;
@@ -30,9 +37,13 @@ static HWND g_hChkSpeech = NULL;
 static HWND g_hChkReadTyping = NULL;
 static HWND g_hChkAutoStart = NULL;
 static HWND g_hChkLogging = NULL;
+static HWND g_hChkAutoUpdate = NULL;
 static HWND g_hLblBrailleStatus = NULL;
 static HWND g_hBtnCalibrate = NULL;
+static HWND g_hBtnCheckUpdate = NULL;
 static HWND g_hCmbDefaultMode = NULL;
+static HWND g_hCmbBrowseAction = NULL;
+static HWND g_hCmbSrProfile = NULL;
 static HWND g_hCmbEvent = NULL;
 static HWND g_hEdtPath = NULL;
 static HWND g_hBtnBrowse = NULL;
@@ -103,94 +114,127 @@ static LRESULT CALLBACK SettingsDlgProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
                 30, 102, 420, 22, hWnd, (HMENU)IDC_CHK_LOGGING,
                 ((LPCREATESTRUCT)lParam)->hInstance, NULL);
 
+            g_hChkAutoUpdate = CreateWindowExW(0, L"BUTTON", L"啟動時自動檢查 GitHub 新版本 (&U)",
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+                30, 124, 420, 22, hWnd, (HMENU)IDC_CHK_AUTOUPDATE,
+                ((LPCREATESTRUCT)lParam)->hInstance, NULL);
+
             g_hLblBrailleStatus = CreateWindowExW(0, L"STATIC", L"",
                 WS_CHILD | WS_VISIBLE,
-                30, 126, 440, 20, hWnd, (HMENU)IDC_LBL_BRAILLE_STATUS,
+                30, 150, 440, 20, hWnd, (HMENU)IDC_LBL_BRAILLE_STATUS,
                 ((LPCREATESTRUCT)lParam)->hInstance, NULL);
 
             g_hBtnCalibrate = CreateWindowExW(0, L"BUTTON", L"點字顯示器校準精靈 (&W)...",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                30, 150, 220, 26, hWnd, (HMENU)IDC_BTN_CALIBRATE,
+                30, 174, 215, 26, hWnd, (HMENU)IDC_BTN_CALIBRATE,
+                ((LPCREATESTRUCT)lParam)->hInstance, NULL);
+
+            g_hBtnCheckUpdate = CreateWindowExW(0, L"BUTTON", L"立即檢查更新...",
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                255, 174, 190, 26, hWnd, (HMENU)IDC_BTN_CHECK_UPDATE,
                 ((LPCREATESTRUCT)lParam)->hInstance, NULL);
 
             // Default Mode Row
             HWND hLblMode = CreateWindowExW(0, L"STATIC", L"預設輸入模式 (&M)：",
                 WS_CHILD | WS_VISIBLE,
-                30, 188, 140, 20, hWnd, (HMENU)0,
+                30, 212, 140, 20, hWnd, (HMENU)0,
                 ((LPCREATESTRUCT)lParam)->hInstance, NULL);
 
             g_hCmbDefaultMode = CreateWindowExW(0, L"COMBOBOX", L"",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
-                175, 184, 270, 100, hWnd, (HMENU)IDC_CMB_DEFAULTMODE,
+                175, 208, 270, 100, hWnd, (HMENU)IDC_CMB_DEFAULTMODE,
+                ((LPCREATESTRUCT)lParam)->hInstance, NULL);
+
+            HWND hLblBrowseAction = CreateWindowExW(0, L"STATIC", L"瀏覽模式行為 (&N)：",
+                WS_CHILD | WS_VISIBLE,
+                30, 246, 140, 20, hWnd, (HMENU)0,
+                ((LPCREATESTRUCT)lParam)->hInstance, NULL);
+
+            g_hCmbBrowseAction = CreateWindowExW(0, L"COMBOBOX", L"",
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+                175, 242, 270, 120, hWnd, (HMENU)IDC_CMB_BROWSE_ACTION,
+                ((LPCREATESTRUCT)lParam)->hInstance, NULL);
+
+            HWND hLblSrProfile = CreateWindowExW(0, L"STATIC", L"報讀軟體設定 (&R)：",
+                WS_CHILD | WS_VISIBLE,
+                30, 280, 140, 20, hWnd, (HMENU)0,
+                ((LPCREATESTRUCT)lParam)->hInstance, NULL);
+
+            g_hCmbSrProfile = CreateWindowExW(0, L"COMBOBOX", L"",
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+                175, 276, 270, 120, hWnd, (HMENU)IDC_CMB_SR_PROFILE,
                 ((LPCREATESTRUCT)lParam)->hInstance, NULL);
 
             // GroupBox for Sound Customization
             HWND hGroup = CreateWindowExW(0, L"BUTTON", L"音效事件自訂",
                 WS_CHILD | WS_VISIBLE | BS_GROUPBOX,
-                20, 216, 445, 205, hWnd, (HMENU)0,
+                20, 310, 445, 205, hWnd, (HMENU)0,
                 ((LPCREATESTRUCT)lParam)->hInstance, NULL);
 
             HWND hLblEvent = CreateWindowExW(0, L"STATIC", L"選擇事件 (&E)：",
                 WS_CHILD | WS_VISIBLE,
-                35, 246, 95, 20, hWnd, (HMENU)0,
+                35, 340, 95, 20, hWnd, (HMENU)0,
                 ((LPCREATESTRUCT)lParam)->hInstance, NULL);
 
             g_hCmbEvent = CreateWindowExW(0, L"COMBOBOX", L"",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
-                135, 242, 310, 200, hWnd, (HMENU)IDC_CMB_EVENT,
+                135, 336, 310, 200, hWnd, (HMENU)IDC_CMB_EVENT,
                 ((LPCREATESTRUCT)lParam)->hInstance, NULL);
 
             HWND hLblPath = CreateWindowExW(0, L"STATIC", L"音檔路徑 (&P)：",
                 WS_CHILD | WS_VISIBLE,
-                35, 284, 95, 20, hWnd, (HMENU)0,
+                35, 378, 95, 20, hWnd, (HMENU)0,
                 ((LPCREATESTRUCT)lParam)->hInstance, NULL);
 
             g_hEdtPath = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
-                135, 282, 310, 24, hWnd, (HMENU)IDC_EDT_PATH,
+                135, 376, 310, 24, hWnd, (HMENU)IDC_EDT_PATH,
                 ((LPCREATESTRUCT)lParam)->hInstance, NULL);
 
             g_hBtnBrowse = CreateWindowExW(0, L"BUTTON", L"瀏覽 (&B)...",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                135, 316, 95, 28, hWnd, (HMENU)IDC_BTN_BROWSE,
+                135, 410, 95, 28, hWnd, (HMENU)IDC_BTN_BROWSE,
                 ((LPCREATESTRUCT)lParam)->hInstance, NULL);
 
             g_hBtnTest = CreateWindowExW(0, L"BUTTON", L"試聽 (&T)",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                240, 316, 95, 28, hWnd, (HMENU)IDC_BTN_TEST,
+                240, 410, 95, 28, hWnd, (HMENU)IDC_BTN_TEST,
                 ((LPCREATESTRUCT)lParam)->hInstance, NULL);
 
             g_hBtnReset = CreateWindowExW(0, L"BUTTON", L"恢復預設 (&R)",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                345, 316, 100, 28, hWnd, (HMENU)IDC_BTN_RESET,
+                345, 410, 100, 28, hWnd, (HMENU)IDC_BTN_RESET,
                 ((LPCREATESTRUCT)lParam)->hInstance, NULL);
 
             HWND hLblHint = CreateWindowExW(0, L"STATIC",
                 L"提示：支援任何 .wav 或 .mp3 音效檔。可按瀏覽選取喜愛的聲音。",
                 WS_CHILD | WS_VISIBLE,
-                35, 358, 410, 48, hWnd, (HMENU)0,
+                35, 452, 410, 48, hWnd, (HMENU)0,
                 ((LPCREATESTRUCT)lParam)->hInstance, NULL);
 
             g_hBtnOpenLog = CreateWindowExW(0, L"BUTTON", L"開啟紀錄檔 (&O)...",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                25, 434, 130, 32, hWnd, (HMENU)IDC_BTN_OPENLOG,
+                25, 528, 130, 32, hWnd, (HMENU)IDC_BTN_OPENLOG,
                 ((LPCREATESTRUCT)lParam)->hInstance, NULL);
 
             g_hBtnOk = CreateWindowExW(0, L"BUTTON", L"確定儲存 (&D)",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
-                260, 434, 95, 32, hWnd, (HMENU)IDOK,
+                260, 528, 95, 32, hWnd, (HMENU)IDOK,
                 ((LPCREATESTRUCT)lParam)->hInstance, NULL);
 
             g_hBtnCancel = CreateWindowExW(0, L"BUTTON", L"取消",
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                365, 434, 95, 32, hWnd, (HMENU)IDCANCEL,
+                365, 528, 95, 32, hWnd, (HMENU)IDCANCEL,
                 ((LPCREATESTRUCT)lParam)->hInstance, NULL);
 
             // Apply fonts
             HWND controls[] = {
                 g_hChkSound, g_hChkSpeech, g_hChkReadTyping, g_hChkAutoStart, g_hChkLogging,
-                g_hLblBrailleStatus, g_hBtnCalibrate,
+                g_hChkAutoUpdate,
+                g_hLblBrailleStatus, g_hBtnCalibrate, g_hBtnCheckUpdate,
                 hLblMode, g_hCmbDefaultMode,
+                hLblBrowseAction, g_hCmbBrowseAction,
+                hLblSrProfile, g_hCmbSrProfile,
                 hGroup, hLblEvent, g_hCmbEvent, hLblPath, g_hEdtPath,
                 g_hBtnBrowse, g_hBtnTest, g_hBtnReset, hLblHint,
                 g_hBtnOpenLog, g_hBtnOk, g_hBtnCancel
@@ -204,6 +248,18 @@ static LRESULT CALLBACK SettingsDlgProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
             SendMessageW(g_hCmbDefaultMode, CB_ADDSTRING, 0, (LPARAM)L"英文點字模式");
             bool defEng = Settings::Instance().IsDefaultEnglishMode();
             SendMessageW(g_hCmbDefaultMode, CB_SETCURSEL, defEng ? 1 : 0, 0);
+
+            // Populate Browse Mode Behavior combobox
+            SendMessageW(g_hCmbBrowseAction, CB_ADDSTRING, 0, (LPARAM)L"維持點字輸入（不自動切換）");
+            SendMessageW(g_hCmbBrowseAction, CB_ADDSTRING, 0, (LPARAM)L"自動釋放點字（切回一般鍵盤）");
+            SendMessageW(g_hCmbBrowseAction, CB_ADDSTRING, 0, (LPARAM)L"點字單鍵導航（NVDA / 朗讀程式）");
+            SendMessageW(g_hCmbBrowseAction, CB_SETCURSEL, Settings::Instance().GetBrowseModeAction(), 0);
+
+            // Populate Screen Reader Profile combobox
+            SendMessageW(g_hCmbSrProfile, CB_ADDSTRING, 0, (LPARAM)L"自動偵測 (NVDA / 朗讀程式)");
+            SendMessageW(g_hCmbSrProfile, CB_ADDSTRING, 0, (LPARAM)L"強制 NVDA 導航鍵位");
+            SendMessageW(g_hCmbSrProfile, CB_ADDSTRING, 0, (LPARAM)L"強制 Windows 朗讀程式 (Narrator)");
+            SendMessageW(g_hCmbSrProfile, CB_SETCURSEL, Settings::Instance().GetScreenReaderProfile(), 0);
 
             // Populate Sound Event combobox
             for (int i = 0; i < (int)SoundType::Count; ++i) {
@@ -228,6 +284,9 @@ static LRESULT CALLBACK SettingsDlgProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
 
             bool logging = Settings::Instance().IsLogEnabled();
             SendMessageW(g_hChkLogging, BM_SETCHECK, logging ? BST_CHECKED : BST_UNCHECKED, 0);
+
+            bool autoUpdate = Settings::Instance().IsAutoUpdateCheckEnabled();
+            SendMessageW(g_hChkAutoUpdate, BM_SETCHECK, autoUpdate ? BST_CHECKED : BST_UNCHECKED, 0);
 
             UpdateBrailleStatusLabel();
 
@@ -307,6 +366,14 @@ static LRESULT CALLBACK SettingsDlgProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
                 return 0;
             }
 
+            if (id == IDC_BTN_CHECK_UPDATE) {
+                HWND hMain = FindWindowW(L"BKeyStandaloneWindowClass", NULL);
+                if (hMain) {
+                    PostMessageW(hMain, WM_APP_CHECK_UPDATE_MANUAL, 0, 0);
+                }
+                return 0;
+            }
+
             if (id == IDOK) {
                 SaveCurrentSoundEdit();
 
@@ -315,27 +382,36 @@ static LRESULT CALLBACK SettingsDlgProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
                 bool newReadTyping = (SendMessageW(g_hChkReadTyping, BM_GETCHECK, 0, 0) == BST_CHECKED);
                 bool newAutoStart = (SendMessageW(g_hChkAutoStart, BM_GETCHECK, 0, 0) == BST_CHECKED);
                 bool newLogging = (SendMessageW(g_hChkLogging, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                bool newAutoUpdate = (SendMessageW(g_hChkAutoUpdate, BM_GETCHECK, 0, 0) == BST_CHECKED);
                 bool newDefEng = (SendMessageW(g_hCmbDefaultMode, CB_GETCURSEL, 0, 0) == 1);
+                int newBrowseAction = (int)SendMessageW(g_hCmbBrowseAction, CB_GETCURSEL, 0, 0);
+                int newSrProfile = (int)SendMessageW(g_hCmbSrProfile, CB_GETCURSEL, 0, 0);
+                if (newBrowseAction < 0 || newBrowseAction > 2) newBrowseAction = 2;
+                if (newSrProfile < 0 || newSrProfile > 2) newSrProfile = 0;
 
                 Settings::Instance().SetSoundEnabled(newSound);
                 Settings::Instance().SetSpeechEnabled(newSpeech);
                 Settings::Instance().SetReadTypingEnabled(newReadTyping);
                 bool autoStartOk = Settings::Instance().SetAutoStart(newAutoStart);
                 Settings::Instance().SetLogEnabled(newLogging);
+                Settings::Instance().SetAutoUpdateCheckEnabled(newAutoUpdate);
                 if (!autoStartOk) {
                     MessageBoxW(hWnd, L"無法更新開機自動啟動排程，請確認 WinBraille 是以系統管理員身分執行。", L"提示", MB_OK | MB_ICONWARNING);
                 }
                 BrailleDeviceDetector::Instance().RequestAsyncRefresh();
                 BrailleDisplayBridge::Instance().Reset();
                 Settings::Instance().SetDefaultEnglishMode(newDefEng);
+                Settings::Instance().SetBrowseModeAction(newBrowseAction);
+                Settings::Instance().SetScreenReaderProfile(newSrProfile);
+                ScreenReaderContext::Instance().OnSettingsChanged();
                 Logger::Instance().SetEnabled(newLogging);
 
                 for (int i = 0; i < (int)SoundType::Count; ++i) {
                     Settings::Instance().SetSoundPath(i, s_soundPaths[i]);
                 }
 
-                Logger::Instance().LogFormat("CONFIG", "Settings updated: Sound=%d, Speech=%d, AutoStart=%d, Logging=%d, DefaultEng=%d",
-                                             newSound, newSpeech, newAutoStart, newLogging, newDefEng);
+                Logger::Instance().LogFormat("CONFIG", "Settings updated: Sound=%d, Speech=%d, AutoStart=%d, Logging=%d, DefaultEng=%d, BrowseAction=%d, SRProfile=%d",
+                                             newSound, newSpeech, newAutoStart, newLogging, newDefEng, newBrowseAction, newSrProfile);
 
                 if (newSpeech) {
                     SpeechAnnouncer::Instance().Speak(L"設定已儲存");
@@ -394,7 +470,7 @@ void SettingsDialog::Show(HWND hParent) {
     }
 
     int width = 500;
-    int height = 525;
+    int height = 620;
     int screenW = GetSystemMetrics(SM_CXSCREEN);
     int screenH = GetSystemMetrics(SM_CYSCREEN);
     int x = (screenW - width) / 2;

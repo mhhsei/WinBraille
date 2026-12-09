@@ -1,5 +1,6 @@
 #include "braille_engine.h"
 #include "braille_tables.h"
+#include "screen_reader_context.h"
 #include "sound_player.h"
 #include "audio_controller.h"
 #include "settings.h"
@@ -208,16 +209,26 @@ void BrailleEngine::ResetState() {
     m_syllableBuffer.clear();
     m_engCapitalNext = false;
     m_engNumberMode = false;
+    m_browseNav.Reset();
 }
 
 void BrailleEngine::ProcessExternalChord(unsigned int chordMask) {
     if (!m_enabled) return;
     // Keep m_activeChordMask and m_heldKeys dedicated solely to the physical keyboard
-    ProcessChord(chordMask);
+    const bool physicalShiftHeld = ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0);
+    ProcessChord(chordMask, physicalShiftHeld);
 }
 
 bool BrailleEngine::OnExternalBackspace() {
     if (!m_enabled) return false;
+    if (m_browseNav.HasPendingPrefix() &&
+        Settings::Instance().GetBrowseModeAction() == static_cast<int>(BrowseModeAction::BrailleSingleLetterNav) &&
+        ScreenReaderContext::Instance().IsBrowseModeActiveFast()) {
+        m_browseNav.Reset();
+        SoundPlayer::Instance().Play(SoundType::Error);
+        Logger::Instance().Log("BRIDGE", "External Backspace: Cancelled pending browse prefix");
+        return true;
+    }
     if (m_mode == InputMode::Chinese && !m_syllableBuffer.empty()) {
         m_syllableBuffer.pop_back();
         SoundPlayer::Instance().Play(SoundType::Error);
@@ -231,6 +242,7 @@ void BrailleEngine::OnExternalEnter() {
     m_syllableBuffer.clear();
     m_engNumberMode = false;
     m_engCapitalNext = false;
+    m_browseNav.Reset();
 }
 
 int BrailleEngine::VkToDotNumber(DWORD vkCode) const {
@@ -263,6 +275,13 @@ bool BrailleEngine::OnKeyDown(DWORD vkCode) {
 
     // Special keys handling when in Braille mode
     if (vkCode == VK_BACK) {
+        if (m_browseNav.HasPendingPrefix() &&
+            Settings::Instance().GetBrowseModeAction() == static_cast<int>(BrowseModeAction::BrailleSingleLetterNav) &&
+            ScreenReaderContext::Instance().IsBrowseModeActiveFast()) {
+            m_browseNav.Reset();
+            SoundPlayer::Instance().Play(SoundType::Error);
+            return true;
+        }
         if (m_mode == InputMode::Chinese && !m_syllableBuffer.empty()) {
             m_syllableBuffer.pop_back();
             // User requested: Only play sound on error/mistake
@@ -276,24 +295,24 @@ bool BrailleEngine::OnKeyDown(DWORD vkCode) {
         m_syllableBuffer.clear();
         m_engNumberMode = false;
         m_engCapitalNext = false;
+        m_browseNav.Reset();
         return false; // pass to OS
     }
 
     return false;
 }
 
-bool BrailleEngine::OnKeyUp(DWORD vkCode) {
+bool BrailleEngine::OnKeyUp(DWORD vkCode, bool physicalShiftHeld) {
     if (!m_enabled) return false;
 
-    int dot = VkToDotNumber(vkCode);
-    if (dot > 0 || m_heldKeys.find(vkCode) != m_heldKeys.end()) {
+    if (m_heldKeys.find(vkCode) != m_heldKeys.end()) {
         m_heldKeys.erase(vkCode);
 
         // When all keys belonging to this chord are released
         if (m_heldKeys.empty() && m_activeChordMask != 0) {
             unsigned int chord = m_activeChordMask;
             m_activeChordMask = 0;
-            ProcessChord(chord);
+            ProcessChord(chord, physicalShiftHeld);
         }
         return true; // eat keyup
     }
@@ -301,7 +320,7 @@ bool BrailleEngine::OnKeyUp(DWORD vkCode) {
     return false;
 }
 
-void BrailleEngine::ProcessChord(unsigned int chordMask) {
+void BrailleEngine::ProcessChord(unsigned int chordMask, bool physicalShiftHeld) {
     // 1. Check Mode Switch: Dots 4, 5, 6 (J, K, L) + Space (0x138)
     const unsigned int MODE_SWITCH_MASK = (1 << 3) | (1 << 4) | (1 << 5) | (1 << 8);
     if (chordMask == MODE_SWITCH_MASK) {
@@ -429,10 +448,50 @@ void BrailleEngine::ProcessChord(unsigned int chordMask) {
         return;
     }
 
+    // 10. Manual Browse / Edit Mode Toggle: Dots 1, 2 (F, D) + Space (0x103)
+    const unsigned int BROWSE_TOGGLE_CHORD_MASK = (1 << 0) | (1 << 1) | (1 << 8);
+    if (chordMask == BROWSE_TOGGLE_CHORD_MASK) {
+        ResetState();
+        InteractionMode newMode = ScreenReaderContext::Instance().ToggleManualModeOverride();
+        const bool isBrowse = (newMode == InteractionMode::Browse);
+        if (Settings::Instance().IsSoundEnabled()) {
+            SoundPlayer::Instance().Play(isBrowse ? SoundType::KeyChord : SoundType::Success);
+        }
+        if (Settings::Instance().IsSpeechEnabled()) {
+            SpeechAnnouncer::Instance().Speak(isBrowse ? L"瀏覽模式" : L"編輯模式");
+        }
+        return;
+    }
+
     bool hasSpace = (chordMask & (1 << 8)) != 0;
     unsigned char dotMask = (unsigned char)(chordMask & 0xFF);
 
     Logger::Instance().LogFormat("CHORD", "Chord: mask=0x%03X (dotMask=0x%02X, hasSpace=%d)", chordMask, dotMask, hasSpace);
+
+    // 11. Browse Mode Single-Letter Navigation (active when BrowseModeAction == 2 and in Browse Mode)
+    if (Settings::Instance().GetBrowseModeAction() == static_cast<int>(BrowseModeAction::BrailleSingleLetterNav) &&
+        ScreenReaderContext::Instance().IsBrowseModeActiveFast()) {
+        m_syllableBuffer.clear();
+        ActiveScreenReader reader = ScreenReaderContext::Instance().GetActiveScreenReaderFast();
+        NavCommand cmd = m_browseNav.TranslateChord(dotMask, hasSpace, physicalShiftHeld, reader);
+        if (cmd.pendingPrefix) {
+            Logger::Instance().LogFormat("NAV", "Pending browse prefix: dotMask=0x%02X", (unsigned int)dotMask);
+            return;
+        }
+        if (cmd.valid && cmd.vk != 0) {
+            InputInjector::SendNavigationKey(cmd.vk, cmd.shift, cmd.ctrl);
+            Logger::Instance().LogFormat("NAV", "Dispatched browse key vk=0x%02X shift=%d ctrl=%d reader=%d",
+                                         (unsigned int)cmd.vk, cmd.shift ? 1 : 0, cmd.ctrl ? 1 : 0, (int)reader);
+            if (Settings::Instance().IsReadTypingEnabled() && cmd.labelZh && cmd.labelZh[0] != L'\0') {
+                SpeechAnnouncer::Instance().Speak(cmd.labelZh);
+            }
+        } else {
+            Logger::Instance().LogFormat("NAV", "Unsupported browse chord: dotMask=0x%02X hasSpace=%d reader=%d",
+                                         (unsigned int)dotMask, hasSpace ? 1 : 0, (int)reader);
+            SoundPlayer::Instance().Play(SoundType::Error);
+        }
+        return;
+    }
 
     // 2. 8-Dot Braille Control Keys:
     // Dot 7 alone (bit 6 = 0x40): Backspace

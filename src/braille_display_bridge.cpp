@@ -5,6 +5,7 @@
 #include "input_injector.h"
 #include "logger.h"
 #include "settings.h"
+#include "screen_reader_context.h"
 
 bool BrailleDisplayBridge::s_lookupInitialized = false;
 bool BrailleDisplayBridge::s_asciiValid[128] = {};
@@ -128,6 +129,12 @@ void BrailleDisplayBridge::HandleDecodedDotMask(unsigned char dotMask, BrailleEn
 
 bool BrailleDisplayBridge::OnInjectedKeyEvent(WPARAM wParam, const KBDLLHOOKSTRUCT* pKbd, BrailleEngine& engine) {
     if (!pKbd || !engine.IsEnabled() || !BrailleDeviceDetector::Instance().IsDetectedFast()) {
+        Reset();
+        return false;
+    }
+
+    if (Settings::Instance().GetBrowseModeAction() == static_cast<int>(BrowseModeAction::ReleaseToNormalKeyboard) &&
+        ScreenReaderContext::Instance().IsBrowseModeActiveFast()) {
         Reset();
         return false;
     }

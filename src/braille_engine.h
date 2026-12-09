@@ -5,6 +5,7 @@
 #include <unordered_map>
 #include <set>
 #include <functional>
+#include "browse_navigator.h"
 
 enum class InputMode {
     Chinese,
@@ -37,7 +38,7 @@ public:
 
     // Keyboard Hook Handler: returns true if key was consumed
     bool OnKeyDown(DWORD vkCode);
-    bool OnKeyUp(DWORD vkCode);
+    bool OnKeyUp(DWORD vkCode, bool physicalShiftHeld = false);
 
     // External braille display entry points (used by BrailleDisplayBridge)
     void ProcessExternalChord(unsigned int chordMask);
@@ -78,13 +79,15 @@ private:
     // Chinese mode buffer
     std::string m_syllableBuffer;
 
+    BrowseNavigator m_browseNav;
+
     std::function<void()> m_openSettingsCallback;
 
     // Lookups
     void LoadConfig(const std::wstring& configPath);
     void LoadTables(const std::wstring& tablesDir);
 
-    void ProcessChord(unsigned int chordMask);
+    void ProcessChord(unsigned int chordMask, bool physicalShiftHeld = false);
     void ProcessEnglishChord(unsigned char dotMask);
     void ProcessChineseChord(unsigned char dotMask, bool isSpaceChord);
 

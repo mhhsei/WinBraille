@@ -107,11 +107,11 @@ void InputInjector::SendShiftTap() {
     in[0].type = INPUT_KEYBOARD;
     in[0].ki.wVk = VK_SHIFT;
     in[0].ki.wScan = (WORD)MapVirtualKeyW(VK_SHIFT, MAPVK_VK_TO_VSC);
-    in[0].ki.dwExtraInfo = 0xBEEFCAFE;
+    in[0].ki.dwExtraInfo = EXTRA_INFO_TYPING;
 
     in[1] = in[0];
     in[1].ki.dwFlags = KEYEVENTF_KEYUP;
-    in[1].ki.dwExtraInfo = 0xBEEFCAFE;
+    in[1].ki.dwExtraInfo = EXTRA_INFO_TYPING;
 
     SendInput(1, &in[0], sizeof(INPUT));
     Sleep(15);
@@ -161,11 +161,11 @@ void InputInjector::SendUnicode(const std::wstring& text) {
         down.type = INPUT_KEYBOARD;
         down.ki.wScan = ch;
         down.ki.dwFlags = KEYEVENTF_UNICODE;
-        down.ki.dwExtraInfo = 0xBEEFCAFE;
+        down.ki.dwExtraInfo = EXTRA_INFO_TYPING;
 
         INPUT up = down;
         up.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
-        up.ki.dwExtraInfo = 0xBEEFCAFE;
+        up.ki.dwExtraInfo = EXTRA_INFO_TYPING;
 
         inputs.push_back(down);
         inputs.push_back(up);
@@ -194,11 +194,11 @@ void InputInjector::SendUnicode(wchar_t ch) {
     inputs[0].type = INPUT_KEYBOARD;
     inputs[0].ki.wScan = ch;
     inputs[0].ki.dwFlags = KEYEVENTF_UNICODE;
-    inputs[0].ki.dwExtraInfo = 0xBEEFCAFE;
+    inputs[0].ki.dwExtraInfo = EXTRA_INFO_TYPING;
 
     inputs[1] = inputs[0];
     inputs[1].ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
-    inputs[1].ki.dwExtraInfo = 0xBEEFCAFE;
+    inputs[1].ki.dwExtraInfo = EXTRA_INFO_TYPING;
 
     UINT sent = SendInput(2, inputs, sizeof(INPUT));
     if (sent == 0) {
@@ -218,7 +218,7 @@ void InputInjector::SendVirtualKey(WORD vk, bool shift) {
         shiftDown.type = INPUT_KEYBOARD;
         shiftDown.ki.wVk = VK_SHIFT;
         shiftDown.ki.wScan = (WORD)MapVirtualKeyW(VK_SHIFT, MAPVK_VK_TO_VSC);
-        shiftDown.ki.dwExtraInfo = 0xBEEFCAFE;
+        shiftDown.ki.dwExtraInfo = EXTRA_INFO_TYPING;
         inputs.push_back(shiftDown);
     }
 
@@ -226,12 +226,12 @@ void InputInjector::SendVirtualKey(WORD vk, bool shift) {
     keyDn.type = INPUT_KEYBOARD;
     keyDn.ki.wVk = vk;
     keyDn.ki.wScan = (WORD)MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
-    keyDn.ki.dwExtraInfo = 0xBEEFCAFE;
+    keyDn.ki.dwExtraInfo = EXTRA_INFO_TYPING;
     inputs.push_back(keyDn);
 
     INPUT keyUp = keyDn;
     keyUp.ki.dwFlags = KEYEVENTF_KEYUP;
-    keyUp.ki.dwExtraInfo = 0xBEEFCAFE;
+    keyUp.ki.dwExtraInfo = EXTRA_INFO_TYPING;
     inputs.push_back(keyUp);
 
     if (shift) {
@@ -240,7 +240,7 @@ void InputInjector::SendVirtualKey(WORD vk, bool shift) {
         shiftUp.ki.wVk = VK_SHIFT;
         shiftUp.ki.wScan = (WORD)MapVirtualKeyW(VK_SHIFT, MAPVK_VK_TO_VSC);
         shiftUp.ki.dwFlags = KEYEVENTF_KEYUP;
-        shiftUp.ki.dwExtraInfo = 0xBEEFCAFE;
+        shiftUp.ki.dwExtraInfo = EXTRA_INFO_TYPING;
         inputs.push_back(shiftUp);
     }
 
@@ -257,6 +257,61 @@ void InputInjector::SendVirtualKey(WORD vk, bool shift) {
             if (shift) SendMessageW(hTarget, WM_KEYUP, VK_SHIFT, 0xC0000001);
         }
     }
+}
+
+void InputInjector::SendNavigationKey(WORD vk, bool shift, bool ctrl) {
+    EnsureHookOnTop();
+
+    auto isExtendedVk = [](WORD k) -> bool {
+        switch (k) {
+            case VK_UP: case VK_DOWN: case VK_LEFT: case VK_RIGHT:
+            case VK_HOME: case VK_END: case VK_PRIOR: case VK_NEXT:
+            case VK_INSERT: case VK_DELETE:
+                return true;
+            default:
+                return false;
+        }
+    };
+
+    const bool physicalShiftDown = ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0);
+    const bool physicalCtrlDown = ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0);
+    const bool injectShift = shift && !physicalShiftDown;
+    const bool injectCtrl = ctrl && !physicalCtrlDown;
+
+    std::vector<INPUT> inputs;
+    inputs.reserve(6);
+
+    auto makeKeyInput = [](WORD keyVk, DWORD flags) -> INPUT {
+        INPUT in = {};
+        in.type = INPUT_KEYBOARD;
+        in.ki.wVk = keyVk;
+        in.ki.wScan = static_cast<WORD>(MapVirtualKeyW(keyVk, MAPVK_VK_TO_VSC));
+        in.ki.dwFlags = flags;
+        in.ki.dwExtraInfo = EXTRA_INFO_NAVIGATION;
+        return in;
+    };
+
+    if (injectCtrl) {
+        inputs.push_back(makeKeyInput(VK_LCONTROL, 0));
+    }
+    if (injectShift) {
+        inputs.push_back(makeKeyInput(VK_LSHIFT, 0));
+    }
+
+    const DWORD extFlag = isExtendedVk(vk) ? KEYEVENTF_EXTENDEDKEY : 0;
+    inputs.push_back(makeKeyInput(vk, extFlag));
+    inputs.push_back(makeKeyInput(vk, extFlag | KEYEVENTF_KEYUP));
+
+    if (injectShift) {
+        inputs.push_back(makeKeyInput(VK_LSHIFT, KEYEVENTF_KEYUP));
+    }
+    if (injectCtrl) {
+        inputs.push_back(makeKeyInput(VK_LCONTROL, KEYEVENTF_KEYUP));
+    }
+
+    UINT sent = SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
+    Logger::Instance().LogFormat("NAV", "SendNavigationKey vk=0x%02X shift=%d ctrl=%d sent=%u",
+                                 static_cast<unsigned int>(vk), shift ? 1 : 0, ctrl ? 1 : 0, sent);
 }
 
 void InputInjector::SendZhuyinKeys(const std::string& keys) {

@@ -29,6 +29,18 @@ public:
     bool IsDefaultEnglishMode() const;
     void SetDefaultEnglishMode(bool isEnglish);
 
+    // Screen reader Browse Mode behavior (0=KeepBraille, 1=ReleaseKeyboard, 2=BrailleSingleLetterNav)
+    int GetBrowseModeAction() const;
+    void SetBrowseModeAction(int action);
+
+    // Screen reader navigation key profile (0=Auto, 1=NVDA, 2=Narrator)
+    int GetScreenReaderProfile() const;
+    void SetScreenReaderProfile(int profile);
+
+    // GitHub release auto-update check
+    bool IsAutoUpdateCheckEnabled() const;
+    void SetAutoUpdateCheckEnabled(bool enable);
+
     // Braille Display calibration fallback (only for unrecognized legacy serial adapters)
     bool IsBrailleDisplayFallbackEnabled() const;
     void SetBrailleDisplayFallbackEnabled(bool enable);
