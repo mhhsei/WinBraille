@@ -12,7 +12,7 @@ WinBraille 是專為視障朋友設計的 Windows 雙手 6 點／8 點並擊點�
 
 ## 安裝與更新
 
-- 初次安裝：到 GitHub Releases 下載 `WinBraille-v0.3.1.zip`，解壓縮後執行 `WinBraille.exe`。
+- 初次安裝：到 GitHub Releases 下載最新版的 `WinBraille-*.zip`，解壓縮後執行 `WinBraille.exe`。
 - 從舊版手動更新：直接下載最新版 `WinBraille.exe` 覆蓋原本的執行檔即可。
 - 內建自動更新：從 `v0.3.0` 起，程式會在啟動後與每 6 小時自動檢查更新，也可到系統匣選單點「檢查更新...」或開啟設定點「立即檢查更新...」。
 

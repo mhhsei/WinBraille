@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "sound_player.h"
 #include "logger.h"
 #include <windows.h>
 #include <shlwapi.h>
@@ -419,5 +420,6 @@ std::wstring Settings::GetSoundPath(int soundTypeIndex) const {
 
 void Settings::SetSoundPath(int soundTypeIndex, const std::wstring& path) {
     std::wstring key = GetSoundKeyName(soundTypeIndex);
-    WritePrivateProfileStringW(L"Sounds", key.c_str(), path.c_str(), m_iniPath.c_str());
+    std::wstring normalized = SoundPlayer::NormalizePathForIni(path, m_exeDir);
+    WritePrivateProfileStringW(L"Sounds", key.c_str(), normalized.c_str(), m_iniPath.c_str());
 }

@@ -2,6 +2,36 @@
 #include "settings.h"
 #include <mmsystem.h>
 #include <shlwapi.h>
+#include <cwctype>
+
+namespace {
+
+bool FileExistsNoDir(const std::wstring& path) {
+    if (path.empty()) return false;
+    DWORD attr = GetFileAttributesW(path.c_str());
+    return (attr != INVALID_FILE_ATTRIBUTES) && ((attr & FILE_ATTRIBUTE_DIRECTORY) == 0);
+}
+
+std::wstring NormalizeSlashes(const std::wstring& s) {
+    std::wstring out = s;
+    for (wchar_t& ch : out) {
+        if (ch == L'/') ch = L'\\';
+    }
+    while (!out.empty() && out.back() == L'\\') {
+        out.pop_back();
+    }
+    return out;
+}
+
+bool StartsWithInsensitive(const std::wstring& text, const std::wstring& prefix) {
+    if (text.size() < prefix.size()) return false;
+    for (size_t i = 0; i < prefix.size(); ++i) {
+        if (towlower(text[i]) != towlower(prefix[i])) return false;
+    }
+    return true;
+}
+
+} // namespace
 
 SoundPlayer& SoundPlayer::Instance() {
     static SoundPlayer instance;
@@ -35,7 +65,7 @@ std::wstring SoundPlayer::GetDefaultFilename(SoundType type) const {
         case SoundType::Success:
             return L"success.wav";
         case SoundType::Error:
-            return L"Beepdn.Wav";
+            return L"Beep.Wav";
         case SoundType::ReadTypingOn:
             return L"read_on.wav";
         case SoundType::ReadTypingOff:
@@ -70,32 +100,75 @@ std::wstring SoundPlayer::GetEventName(SoundType type) const {
     }
 }
 
-std::wstring SoundPlayer::ResolveSoundPath(SoundType type) const {
-    std::wstring custom = Settings::Instance().GetSoundPath((int)type);
-    if (!custom.empty()) {
-        if (GetFileAttributesW(custom.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            return custom;
-        }
-        std::wstring p1 = m_baseDir + L"\\" + custom;
-        if (GetFileAttributesW(p1.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            return p1;
-        }
-        std::wstring p2 = m_baseDir + L"\\sounds\\" + custom;
-        if (GetFileAttributesW(p2.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            return p2;
+std::wstring SoundPlayer::NormalizePathForIni(const std::wstring& rawPath, const std::wstring& baseDir) {
+    if (rawPath.empty() || baseDir.empty()) return rawPath;
+
+    std::wstring normBase = NormalizeSlashes(baseDir);
+    if (normBase.empty()) return rawPath;
+
+    std::wstring normRaw = rawPath;
+    for (wchar_t& ch : normRaw) {
+        if (ch == L'/') ch = L'\\';
+    }
+
+    std::wstring soundsPrefix = normBase + L"\\sounds\\";
+    if (StartsWithInsensitive(normRaw, soundsPrefix)) {
+        return normRaw.substr(soundsPrefix.size());
+    }
+
+    std::wstring basePrefix = normBase + L"\\";
+    if (StartsWithInsensitive(normRaw, basePrefix)) {
+        return normRaw.substr(basePrefix.size());
+    }
+
+    return rawPath;
+}
+
+std::wstring SoundPlayer::ResolvePathCandidate(const std::wstring& rawPath) const {
+    if (rawPath.empty()) return L"";
+
+    if (FileExistsNoDir(rawPath)) {
+        return rawPath;
+    }
+
+    if (!m_baseDir.empty()) {
+        std::wstring p1 = m_baseDir + L"\\" + rawPath;
+        if (FileExistsNoDir(p1)) return p1;
+
+        std::wstring p2 = m_baseDir + L"\\sounds\\" + rawPath;
+        if (FileExistsNoDir(p2)) return p2;
+
+        // If INI holds a stale absolute path from another folder/PC, auto-fallback by filename beside the exe
+        size_t pos = rawPath.find_last_of(L"\\/");
+        if (pos != std::wstring::npos && pos + 1 < rawPath.size()) {
+            std::wstring baseName = rawPath.substr(pos + 1);
+            std::wstring p3 = m_baseDir + L"\\sounds\\" + baseName;
+            if (FileExistsNoDir(p3)) return p3;
+
+            std::wstring p4 = m_baseDir + L"\\" + baseName;
+            if (FileExistsNoDir(p4)) return p4;
         }
     }
 
+    return L"";
+}
+
+std::wstring SoundPlayer::ResolveSoundPath(SoundType type) const {
+    std::wstring custom = Settings::Instance().GetSoundPath((int)type);
+    std::wstring resolved = ResolvePathCandidate(custom);
+    if (!resolved.empty()) {
+        return resolved;
+    }
+
     std::wstring defaultName = GetDefaultFilename(type);
-    if (!defaultName.empty()) {
-        std::wstring p1 = m_baseDir + L"\\sounds\\" + defaultName;
-        if (GetFileAttributesW(p1.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            return p1;
-        }
-        std::wstring p2 = m_baseDir + L"\\" + defaultName;
-        if (GetFileAttributesW(p2.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            return p2;
-        }
+    resolved = ResolvePathCandidate(defaultName);
+    if (!resolved.empty()) {
+        return resolved;
+    }
+
+    if (type == SoundType::Error) {
+        resolved = ResolvePathCandidate(L"Beepdn.Wav");
+        if (!resolved.empty()) return resolved;
     }
 
     return L"";

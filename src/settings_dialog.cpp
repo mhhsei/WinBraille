@@ -336,8 +336,9 @@ static LRESULT CALLBACK SettingsDlgProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
                 ofn.nMaxFile = MAX_PATH;
                 ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
                 if (GetOpenFileNameW(&ofn)) {
-                    s_soundPaths[s_currentEventIndex] = fileBuf;
-                    SetWindowTextW(g_hEdtPath, fileBuf);
+                    std::wstring normalized = SoundPlayer::NormalizePathForIni(fileBuf, Settings::Instance().GetExeDir());
+                    s_soundPaths[s_currentEventIndex] = normalized;
+                    SetWindowTextW(g_hEdtPath, normalized.c_str());
                 }
                 return 0;
             }
@@ -348,18 +349,10 @@ static LRESULT CALLBACK SettingsDlgProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
                 if (testPath.empty()) {
                     testPath = SoundPlayer::Instance().GetDefaultFilename((SoundType)s_currentEventIndex);
                 }
-                // Try resolving path
-                std::wstring resolved = testPath;
-                if (GetFileAttributesW(resolved.c_str()) == INVALID_FILE_ATTRIBUTES) {
-                    std::wstring p1 = Settings::Instance().GetExeDir() + L"\\sounds\\" + testPath;
-                    if (GetFileAttributesW(p1.c_str()) != INVALID_FILE_ATTRIBUTES) {
-                        resolved = p1;
-                    } else {
-                        std::wstring p2 = Settings::Instance().GetExeDir() + L"\\" + testPath;
-                        if (GetFileAttributesW(p2.c_str()) != INVALID_FILE_ATTRIBUTES) {
-                            resolved = p2;
-                        }
-                    }
+                std::wstring resolved = SoundPlayer::Instance().ResolvePathCandidate(testPath);
+                if (resolved.empty()) {
+                    resolved = SoundPlayer::Instance().ResolvePathCandidate(
+                        SoundPlayer::Instance().GetDefaultFilename((SoundType)s_currentEventIndex));
                 }
                 SoundPlayer::Instance().PlayFile(resolved);
                 return 0;

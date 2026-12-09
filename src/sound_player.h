@@ -28,7 +28,9 @@ public:
 
     std::wstring GetDefaultFilename(SoundType type) const;
     std::wstring GetEventName(SoundType type) const;
+    std::wstring ResolvePathCandidate(const std::wstring& rawPath) const;
     std::wstring ResolveSoundPath(SoundType type) const;
+    static std::wstring NormalizePathForIni(const std::wstring& rawPath, const std::wstring& baseDir);
 
 private:
     SoundPlayer() : m_enabled(true) {}
