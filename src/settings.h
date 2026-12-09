@@ -33,6 +33,10 @@ public:
     int GetBrowseModeAction() const;
     void SetBrowseModeAction(int action);
 
+    // Browse/Edit switching mode (0=AutoAndManual, 1=EnterOrHotkeyForEdit, 2=ManualOnly)
+    int GetBrowseSwitchMode() const;
+    void SetBrowseSwitchMode(int mode);
+
     // Screen reader navigation key profile (0=Auto, 1=NVDA, 2=Narrator)
     int GetScreenReaderProfile() const;
     void SetScreenReaderProfile(int profile);

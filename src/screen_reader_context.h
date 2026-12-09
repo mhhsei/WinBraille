@@ -10,6 +10,12 @@ enum class BrowseModeAction {
     BrailleSingleLetterNav = 2
 };
 
+enum class BrowseSwitchMode {
+    AutoAndManual = 0,
+    EnterOrHotkeyForEdit = 1,
+    ManualOnly = 2
+};
+
 enum class ScreenReaderProfile {
     Auto = 0,
     ForceNVDA = 1,
@@ -54,22 +60,33 @@ public:
     ActiveScreenReader GetActiveScreenReaderFast() const;
     bool IsBrowseModeActiveFast() const;
     bool HasManualOverrideToEditFast() const;
+    bool IsBrowseCapableAppFast() const;
+    bool IsFocusEditableFast() const;
 
-    // Manual sync controls (CapsLock+Space / Insert+Space / Escape / F+D+Space)
+    // Manual sync controls (CapsLock+Space / Insert+Space / Escape / Enter / F+D+Space)
     void OnScreenReaderModeToggleKey();
     InteractionMode ToggleManualModeOverride();
     bool ClearManualEditOverrideOnEscape();
+    bool OnEnterKeyPressed();
     void ResetManualOverride();
 
     // Pure classification logic for unit tests and worker thread
     static InteractionMode ClassifyFocusInfo(const FocusProbeInfo& info);
+    static bool IsBrowseCapableFocus(const FocusProbeInfo& info);
+    static bool IsEditableControlFocus(const FocusProbeInfo& info);
     static ActiveScreenReader DetectRunningScreenReaderProcess();
 
     // Deterministic test hooks
     void SetTestOverride(
         bool enableOverride,
         ActiveScreenReader reader = ActiveScreenReader::None,
-        InteractionMode autoMode = InteractionMode::Edit);
+        InteractionMode autoMode = InteractionMode::Edit,
+        bool browseCapable = true,
+        bool focusEditable = false);
+    void ApplyProbedFocusForTest(
+        const FocusProbeInfo& info,
+        bool fgChanged = false,
+        bool bypassCooldown = true);
 
 private:
     ScreenReaderContext();
@@ -87,12 +104,15 @@ private:
 
     void RefreshProcessAndState(bool forceProbeFocus);
     bool ProbeFocusedElementInfo(FocusProbeInfo& outInfo, HWND& outRootHwnd);
+    void ApplyFocusProbeLocked(const FocusProbeInfo& info, HWND rootHwnd, bool fgChanged, bool bypassCooldown);
     void RecomputeEffectiveModeLocked(bool notifyIfChanged);
 
     std::atomic<int> m_effectiveMode;
     std::atomic<int> m_autoMode;
     std::atomic<int> m_activeReader;
     std::atomic<int> m_manualOverride;
+    std::atomic<bool> m_isBrowseCapableApp;
+    std::atomic<bool> m_focusIsEditableControl;
 
     mutable std::mutex m_mutex;
     HWND m_overrideRootHwnd;

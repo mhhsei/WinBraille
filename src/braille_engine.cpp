@@ -243,6 +243,7 @@ void BrailleEngine::OnExternalEnter() {
     m_engNumberMode = false;
     m_engCapitalNext = false;
     m_browseNav.Reset();
+    ScreenReaderContext::Instance().OnEnterKeyPressed();
 }
 
 int BrailleEngine::VkToDotNumber(DWORD vkCode) const {
@@ -480,6 +481,9 @@ void BrailleEngine::ProcessChord(unsigned int chordMask, bool physicalShiftHeld)
         }
         if (cmd.valid && cmd.vk != 0) {
             InputInjector::SendNavigationKey(cmd.vk, cmd.shift, cmd.ctrl);
+            if (cmd.vk == VK_RETURN) {
+                ScreenReaderContext::Instance().OnEnterKeyPressed();
+            }
             Logger::Instance().LogFormat("NAV", "Dispatched browse key vk=0x%02X shift=%d ctrl=%d reader=%d",
                                          (unsigned int)cmd.vk, cmd.shift ? 1 : 0, cmd.ctrl ? 1 : 0, (int)reader);
             if (Settings::Instance().IsReadTypingEnabled() && cmd.labelZh && cmd.labelZh[0] != L'\0') {
@@ -524,6 +528,7 @@ void BrailleEngine::ProcessChord(unsigned int chordMask, bool physicalShiftHeld)
     if (dotMask == 0xC0 && !hasSpace) {
         ResetState();
         InputInjector::SendVirtualKey(VK_ESCAPE);
+        ScreenReaderContext::Instance().ClearManualEditOverrideOnEscape();
         Logger::Instance().Log("CHORD", "Dot 7+8: Sent Escape");
         return;
     }

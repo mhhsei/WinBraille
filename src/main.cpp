@@ -158,11 +158,13 @@ LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
         const bool isKeyDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
         const bool isKeyUp   = (wParam == WM_KEYUP   || wParam == WM_SYSKEYUP);
 
+        static bool s_srSpaceHandled = false;
         const ULONGLONG nowTick = GetTickCount64();
         if ((g_capsLockDown || g_insertDown) && g_srModDownTick != 0 && (nowTick - g_srModDownTick) > 10000) {
             g_capsLockDown = false;
             g_insertDown = false;
             g_srModDownTick = 0;
+            s_srSpaceHandled = false;
         }
 
         // Track Ctrl modifier
@@ -180,11 +182,21 @@ LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
         // Track Screen Reader modifier keys (CapsLock / Insert)
         else if (vk == VK_CAPITAL) {
             g_capsLockDown = isKeyDown;
-            g_srModDownTick = (g_capsLockDown || g_insertDown) ? nowTick : 0;
+            if (!g_capsLockDown && !g_insertDown) {
+                s_srSpaceHandled = false;
+                g_srModDownTick = 0;
+            } else if (g_capsLockDown && g_srModDownTick == 0) {
+                g_srModDownTick = nowTick;
+            }
         }
         else if (vk == VK_INSERT) {
             g_insertDown = isKeyDown;
-            g_srModDownTick = (g_capsLockDown || g_insertDown) ? nowTick : 0;
+            if (!g_capsLockDown && !g_insertDown) {
+                s_srSpaceHandled = false;
+                g_srModDownTick = 0;
+            } else if (g_insertDown && g_srModDownTick == 0) {
+                g_srModDownTick = nowTick;
+            }
         }
         // Track physical Shift tap to synchronize mode between Windows IME and BKey
         else if (vk == VK_LSHIFT || vk == VK_RSHIFT || vk == VK_SHIFT) {
@@ -205,13 +217,18 @@ LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
             }
         }
 
-        // Synchronize screen reader Browse/Focus mode toggle (CapsLock+Space / Insert+Space)
+        // Fix Bug 1: Suppress key auto-repeat on CapsLock+Space / Insert+Space so mode toggles once per press,
         // and pass all CapsLock/Insert combos through cleanly to NVDA / Narrator.
         if ((g_capsLockDown || g_insertDown) && IsScreenReaderTrackingActive()) {
-            if (vk == VK_SPACE && isKeyDown && !g_shiftDown && !IsModifierComboActive()) {
-                ScreenReaderContext::Instance().OnScreenReaderModeToggleKey();
-                if (g_hWnd) {
-                    PostMessageW(g_hWnd, WM_APP_CONTEXT_UPDATED, 0, 0);
+            if (vk == VK_SPACE) {
+                if (isKeyDown && !s_srSpaceHandled && !g_shiftDown && !IsModifierComboActive()) {
+                    s_srSpaceHandled = true;
+                    ScreenReaderContext::Instance().OnScreenReaderModeToggleKey();
+                    if (g_hWnd) {
+                        PostMessageW(g_hWnd, WM_APP_CONTEXT_UPDATED, 0, 0);
+                    }
+                } else if (isKeyUp) {
+                    s_srSpaceHandled = false;
                 }
             }
             if (!BrailleEngine::Instance().HasHeldKeys()) {
@@ -219,10 +236,20 @@ LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
             }
             return CallNextHookEx(g_hHook, nCode, wParam, lParam);
         }
+        if (vk == VK_SPACE && isKeyUp) {
+            s_srSpaceHandled = false;
+        }
 
         // Pressing Escape in forced Edit mode on a Browse document reverts back to Browse mode
         if (vk == VK_ESCAPE && isKeyDown && !IsModifierComboActive()) {
             if (ScreenReaderContext::Instance().ClearManualEditOverrideOnEscape() && g_hWnd) {
+                PostMessageW(g_hWnd, WM_APP_CONTEXT_UPDATED, 0, 0);
+            }
+        }
+
+        // Pressing Enter on an editable web control switches to Edit mode when EnterOrHotkeyForEdit is active
+        if (vk == VK_RETURN && isKeyDown && !IsModifierComboActive()) {
+            if (ScreenReaderContext::Instance().OnEnterKeyPressed() && g_hWnd) {
                 PostMessageW(g_hWnd, WM_APP_CONTEXT_UPDATED, 0, 0);
             }
         }

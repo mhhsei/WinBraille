@@ -4,6 +4,7 @@
 #include <uiautomation.h>
 #include "browse_navigator.h"
 #include "screen_reader_context.h"
+#include "settings.h"
 
 namespace {
 
@@ -230,6 +231,105 @@ void TestManualOverrideAndEscapeSync() {
     std::cout << "  -> PASSED" << std::endl;
 }
 
+void TestBug2AndBug3SyncFixes() {
+    std::cout << "[TEST] Non-browse CapsLock+Space guard & same-window focus transition reset..." << std::endl;
+    auto& ctx = ScreenReaderContext::Instance();
+
+    // Verify IsBrowseCapableFocus
+    FocusProbeInfo braveDoc;
+    braveDoc.processNameLower = L"brave.exe";
+    braveDoc.controlTypeId = UIA_DocumentControlTypeId;
+    assert(ScreenReaderContext::IsBrowseCapableFocus(braveDoc));
+
+    FocusProbeInfo cmdInfo;
+    cmdInfo.processNameLower = L"cmd.exe";
+    cmdInfo.controlTypeId = UIA_DocumentControlTypeId;
+    assert(!ScreenReaderContext::IsBrowseCapableFocus(cmdInfo));
+
+    // Bug 2 fix: Under NVDA in non-browse app (cmd.exe), CapsLock+Space is ignored (stays Edit)
+    Settings::Instance().SetBrowseSwitchMode(static_cast<int>(BrowseSwitchMode::AutoAndManual));
+    ctx.SetTestOverride(true, ActiveScreenReader::NVDA, InteractionMode::Edit, false, true);
+    ctx.OnScreenReaderModeToggleKey();
+    assert(!ctx.IsBrowseModeActiveFast());
+
+    // Under Narrator, Scan Mode can toggle even in non-browse apps
+    ctx.SetTestOverride(true, ActiveScreenReader::Narrator, InteractionMode::Edit, false, true);
+    ctx.OnScreenReaderModeToggleKey();
+    assert(ctx.IsBrowseModeActiveFast());
+
+    // Bug 3 fix: Stale ForceEdit override inside browser window clears when focus moves back to document
+    ctx.SetTestOverride(true, ActiveScreenReader::NVDA, InteractionMode::Edit, true, true);
+    ctx.OnScreenReaderModeToggleKey(); // sets ForceBrowse
+    assert(ctx.IsBrowseModeActiveFast());
+    ctx.OnScreenReaderModeToggleKey(); // sets ForceEdit
+    assert(!ctx.IsBrowseModeActiveFast());
+    assert(ctx.HasManualOverrideToEditFast());
+
+    FocusProbeInfo ffEdit;
+    ffEdit.processNameLower = L"firefox.exe";
+    ffEdit.controlTypeId = UIA_EditControlTypeId;
+    ffEdit.isValuePatternAvailable = true;
+    ffEdit.isReadOnly = false;
+    ctx.ApplyProbedFocusForTest(ffEdit, false, true); // edit -> edit keeps override
+
+    FocusProbeInfo ffDoc;
+    ffDoc.processNameLower = L"firefox.exe";
+    ffDoc.controlTypeId = UIA_DocumentControlTypeId;
+    ffDoc.isReadOnly = true;
+    ctx.ApplyProbedFocusForTest(ffDoc, false, true); // edit -> browse clears stale override!
+    assert(!ctx.HasManualOverrideToEditFast());
+    assert(ctx.IsBrowseModeActiveFast());
+
+    ctx.SetTestOverride(false);
+    std::cout << "  -> PASSED" << std::endl;
+}
+
+void TestEnterOrHotkeyForEditAndManualOnly() {
+    std::cout << "[TEST] EnterOrHotkeyForEdit & ManualOnly switch modes..." << std::endl;
+    auto& ctx = ScreenReaderContext::Instance();
+
+    // Mode 1: EnterOrHotkeyForEdit
+    Settings::Instance().SetBrowseSwitchMode(static_cast<int>(BrowseSwitchMode::EnterOrHotkeyForEdit));
+    ctx.SetTestOverride(true, ActiveScreenReader::NVDA, InteractionMode::Edit, true, true);
+    // Landing on an editable field inside browser stays in Browse Mode until Enter or CapsLock+Space!
+    assert(ctx.IsBrowseModeActiveFast());
+
+    // Pressing Enter on that editable field enters Edit Mode
+    assert(ctx.OnEnterKeyPressed());
+    assert(!ctx.IsBrowseModeActiveFast());
+
+    // Pressing Escape returns back to Browse Mode
+    assert(ctx.ClearManualEditOverrideOnEscape());
+    assert(ctx.IsBrowseModeActiveFast());
+
+    // Enter again -> Edit Mode, then tabbing out to a non-editable link clears back to Browse Mode
+    assert(ctx.OnEnterKeyPressed());
+    assert(!ctx.IsBrowseModeActiveFast());
+    FocusProbeInfo linkInfo;
+    linkInfo.processNameLower = L"msedge.exe";
+    linkInfo.controlTypeId = UIA_HyperlinkControlTypeId;
+    linkInfo.isReadOnly = true;
+    ctx.ApplyProbedFocusForTest(linkInfo, false, true);
+    assert(ctx.IsBrowseModeActiveFast());
+
+    // Pressing Enter on non-editable link does NOT enter Edit Mode
+    assert(!ctx.OnEnterKeyPressed());
+    assert(ctx.IsBrowseModeActiveFast());
+
+    // Mode 2: ManualOnly
+    Settings::Instance().SetBrowseSwitchMode(static_cast<int>(BrowseSwitchMode::ManualOnly));
+    ctx.SetTestOverride(true, ActiveScreenReader::NVDA, InteractionMode::Browse, true, false);
+    assert(!ctx.IsBrowseModeActiveFast()); // stays Edit without manual toggle
+    ctx.OnScreenReaderModeToggleKey();
+    assert(ctx.IsBrowseModeActiveFast());
+    ctx.OnScreenReaderModeToggleKey();
+    assert(!ctx.IsBrowseModeActiveFast());
+
+    Settings::Instance().SetBrowseSwitchMode(static_cast<int>(BrowseSwitchMode::AutoAndManual));
+    ctx.SetTestOverride(false);
+    std::cout << "  -> PASSED" << std::endl;
+}
+
 void RunLiveUiaSmokeTest() {
     std::cout << "[LIVE] Probing live screen reader process and UIA worker..." << std::endl;
     ActiveScreenReader detected = ScreenReaderContext::DetectRunningScreenReaderProcess();
@@ -253,6 +353,12 @@ void RunLiveUiaSmokeTest() {
 } // namespace
 
 int main(int argc, char** argv) {
+    wchar_t tempPath[MAX_PATH] = { 0 };
+    GetTempPathW(MAX_PATH, tempPath);
+    std::wstring testCfgDir = std::wstring(tempPath) + L"winbraille_test_nav_" + std::to_wstring(GetCurrentProcessId());
+    CreateDirectoryW(testCfgDir.c_str(), NULL);
+    Settings::Instance().Init(testCfgDir);
+
     std::cout << "========================================" << std::endl;
     std::cout << "  WinBraille Browse Navigation Tests" << std::endl;
     std::cout << "========================================" << std::endl;
@@ -261,10 +367,15 @@ int main(int argc, char** argv) {
     TestBackwardAndDigitsNav();
     TestFocusClassification();
     TestManualOverrideAndEscapeSync();
+    TestBug2AndBug3SyncFixes();
+    TestEnterOrHotkeyForEditAndManualOnly();
 
     if (argc > 1 && std::strcmp(argv[1], "--live-uia") == 0) {
         RunLiveUiaSmokeTest();
     }
+
+    DeleteFileW((testCfgDir + L"\\BKey.ini").c_str());
+    RemoveDirectoryW(testCfgDir.c_str());
 
     std::cout << "========================================" << std::endl;
     std::cout << "  ALL BROWSE NAV TESTS PASSED!" << std::endl;

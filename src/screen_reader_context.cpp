@@ -49,6 +49,8 @@ ScreenReaderContext::ScreenReaderContext()
       m_autoMode(static_cast<int>(InteractionMode::Edit)),
       m_activeReader(static_cast<int>(ActiveScreenReader::None)),
       m_manualOverride(static_cast<int>(ManualOverride::None)),
+      m_isBrowseCapableApp(false),
+      m_focusIsEditableControl(true),
       m_overrideRootHwnd(NULL),
       m_lastManualToggleTick(0),
       m_pAutomation(nullptr),
@@ -164,6 +166,14 @@ bool ScreenReaderContext::HasManualOverrideToEditFast() const {
     return static_cast<ManualOverride>(m_manualOverride.load(std::memory_order_acquire)) == ManualOverride::ForceEdit;
 }
 
+bool ScreenReaderContext::IsBrowseCapableAppFast() const {
+    return m_isBrowseCapableApp.load(std::memory_order_acquire);
+}
+
+bool ScreenReaderContext::IsFocusEditableFast() const {
+    return m_focusIsEditableControl.load(std::memory_order_acquire);
+}
+
 HWND ScreenReaderContext::GetRootWindowSafe(HWND hwnd) {
     if (hwnd && IsWindow(hwnd)) {
         HWND root = GetAncestor(hwnd, GA_ROOT);
@@ -174,6 +184,17 @@ HWND ScreenReaderContext::GetRootWindowSafe(HWND hwnd) {
 
 void ScreenReaderContext::OnScreenReaderModeToggleKey() {
     std::lock_guard<std::mutex> lock(m_mutex);
+    ActiveScreenReader reader = GetActiveScreenReaderFast();
+    BrowseSwitchMode switchMode = static_cast<BrowseSwitchMode>(Settings::Instance().GetBrowseSwitchMode());
+    const bool browseCapable = m_isBrowseCapableApp.load(std::memory_order_acquire);
+
+    // Fix Bug 2: In NVDA/non-Narrator screen readers, ignore CapsLock+Space inside
+    // terminals/editors that have no virtual browse cursor unless ManualOnly is chosen.
+    if (!browseCapable && reader != ActiveScreenReader::Narrator && switchMode != BrowseSwitchMode::ManualOnly) {
+        Logger::Instance().Log("CONTEXT", "Ignored SR toggle hotkey in non-browse app");
+        return;
+    }
+
     InteractionMode current = GetEffectiveModeFast();
     ManualOverride nextOverride = (current == InteractionMode::Browse)
         ? ManualOverride::ForceEdit
@@ -211,13 +232,39 @@ bool ScreenReaderContext::ClearManualEditOverrideOnEscape() {
     if (static_cast<ManualOverride>(m_manualOverride.load(std::memory_order_acquire)) != ManualOverride::ForceEdit) {
         return false;
     }
-    if (GetAutoDetectedModeFast() != InteractionMode::Browse) {
+    BrowseSwitchMode switchMode = static_cast<BrowseSwitchMode>(Settings::Instance().GetBrowseSwitchMode());
+    bool canRevert = (GetAutoDetectedModeFast() == InteractionMode::Browse) ||
+                     (switchMode == BrowseSwitchMode::EnterOrHotkeyForEdit &&
+                      m_isBrowseCapableApp.load(std::memory_order_acquire));
+    if (!canRevert) {
         return false;
     }
     m_manualOverride.store(static_cast<int>(ManualOverride::None), std::memory_order_release);
     m_overrideRootHwnd = NULL;
     RecomputeEffectiveModeLocked(true);
     Logger::Instance().Log("CONTEXT", "Escape cleared manual Edit override back to Browse");
+    return true;
+}
+
+bool ScreenReaderContext::OnEnterKeyPressed() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    BrowseSwitchMode switchMode = static_cast<BrowseSwitchMode>(Settings::Instance().GetBrowseSwitchMode());
+    if (switchMode != BrowseSwitchMode::EnterOrHotkeyForEdit) {
+        return false;
+    }
+    if (!m_isBrowseCapableApp.load(std::memory_order_acquire) ||
+        !m_focusIsEditableControl.load(std::memory_order_acquire)) {
+        return false;
+    }
+    if (GetEffectiveModeFast() != InteractionMode::Browse) {
+        return false;
+    }
+
+    m_overrideRootHwnd = GetForegroundWindow();
+    m_lastManualToggleTick = GetTickCount64();
+    m_manualOverride.store(static_cast<int>(ManualOverride::ForceEdit), std::memory_order_release);
+    RecomputeEffectiveModeLocked(true);
+    Logger::Instance().Log("CONTEXT", "Enter on edit control switched to Edit mode");
     return true;
 }
 
@@ -249,6 +296,8 @@ void ScreenReaderContext::RecomputeEffectiveModeLocked(bool notifyIfChanged) {
 
     ManualOverride ov = static_cast<ManualOverride>(m_manualOverride.load(std::memory_order_acquire));
     InteractionMode autoM = static_cast<InteractionMode>(m_autoMode.load(std::memory_order_acquire));
+    BrowseSwitchMode switchMode = static_cast<BrowseSwitchMode>(Settings::Instance().GetBrowseSwitchMode());
+    const bool browseCapable = m_isBrowseCapableApp.load(std::memory_order_acquire);
 
     InteractionMode nextEffective = InteractionMode::Edit;
     if (ov == ManualOverride::ForceEdit) {
@@ -258,6 +307,10 @@ void ScreenReaderContext::RecomputeEffectiveModeLocked(bool notifyIfChanged) {
     } else if (profile == ScreenReaderProfile::Auto && resolvedReader == ActiveScreenReader::None) {
         // Without an active screen reader in Auto mode, keep normal braille typing active
         nextEffective = InteractionMode::Edit;
+    } else if (switchMode == BrowseSwitchMode::ManualOnly) {
+        nextEffective = InteractionMode::Edit;
+    } else if (switchMode == BrowseSwitchMode::EnterOrHotkeyForEdit) {
+        nextEffective = browseCapable ? InteractionMode::Browse : InteractionMode::Edit;
     } else {
         nextEffective = autoM;
     }
@@ -272,7 +325,13 @@ void ScreenReaderContext::RecomputeEffectiveModeLocked(bool notifyIfChanged) {
     }
 }
 
-void ScreenReaderContext::SetTestOverride(bool enableOverride, ActiveScreenReader reader, InteractionMode autoMode) {
+void ScreenReaderContext::SetTestOverride(
+    bool enableOverride,
+    ActiveScreenReader reader,
+    InteractionMode autoMode,
+    bool browseCapable,
+    bool focusEditable)
+{
     std::lock_guard<std::mutex> lock(m_mutex);
     m_testOverrideEnabled = enableOverride;
     m_testReader = reader;
@@ -281,7 +340,14 @@ void ScreenReaderContext::SetTestOverride(bool enableOverride, ActiveScreenReade
     m_overrideRootHwnd = NULL;
     m_autoMode.store(static_cast<int>(autoMode), std::memory_order_release);
     m_activeReader.store(static_cast<int>(reader), std::memory_order_release);
+    m_isBrowseCapableApp.store(browseCapable, std::memory_order_release);
+    m_focusIsEditableControl.store(focusEditable, std::memory_order_release);
     RecomputeEffectiveModeLocked(false);
+}
+
+void ScreenReaderContext::ApplyProbedFocusForTest(const FocusProbeInfo& info, bool fgChanged, bool bypassCooldown) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    ApplyFocusProbeLocked(info, GetForegroundWindow(), fgChanged, bypassCooldown);
 }
 
 ActiveScreenReader ScreenReaderContext::DetectRunningScreenReaderProcess() {
@@ -323,6 +389,71 @@ std::wstring ScreenReaderContext::QueryProcessNameLowerByPid(DWORD pid) {
     }
     CloseHandle(hProc);
     return result;
+}
+
+bool ScreenReaderContext::IsBrowseCapableFocus(const FocusProbeInfo& info) {
+    static const wchar_t* kAlwaysEditProcesses[] = {
+        L"cmd.exe", L"powershell.exe", L"pwsh.exe", L"windowsterminal.exe",
+        L"conhost.exe", L"notepad.exe", L"notepad++.exe", L"code.exe",
+        L"devenv.exe", L"mintty.exe", L"wezterm-gui.exe", L"alacritty.exe",
+        L"winbraille.exe", L"bkey_standalone.exe"
+    };
+    if (EqualsAny(info.processNameLower, kAlwaysEditProcesses, _countof(kAlwaysEditProcesses))) {
+        return false;
+    }
+
+    static const wchar_t* kBrowserAndReaderProcesses[] = {
+        L"chrome.exe", L"msedge.exe", L"firefox.exe", L"brave.exe",
+        L"opera.exe", L"vivaldi.exe", L"arc.exe", L"msedgewebview2.exe",
+        L"acrobat.exe", L"acrord32.exe", L"foxitpdfreader.exe",
+        L"sumatrapdf.exe", L"hh.exe", L"olk.exe", L"outlook.exe"
+    };
+    if (EqualsAny(info.processNameLower, kBrowserAndReaderProcesses, _countof(kBrowserAndReaderProcesses))) {
+        return true;
+    }
+
+    static const wchar_t* kOfficeProcesses[] = {
+        L"winword.exe", L"wordpad.exe", L"soffice.bin", L"wps.exe"
+    };
+    if (EqualsAny(info.processNameLower, kOfficeProcesses, _countof(kOfficeProcesses))) {
+        return info.isReadOnly;
+    }
+
+    return false;
+}
+
+bool ScreenReaderContext::IsEditableControlFocus(const FocusProbeInfo& info) {
+    if (info.isReadOnly) return false;
+
+    if (info.classNameLower == L"edit" ||
+        StartsWith(info.classNameLower, L"richedit") ||
+        info.classNameLower == L"scintilla" ||
+        info.classNameLower == L"consolewindowclass" ||
+        info.classNameLower == L"cascadia_hosting_window_class") {
+        return true;
+    }
+
+    if (info.controlTypeId == UIA_EditControlTypeId ||
+        info.controlTypeId == UIA_SpinnerControlTypeId) {
+        return true;
+    }
+    if (info.controlTypeId == UIA_ComboBoxControlTypeId && info.isValuePatternAvailable) {
+        return true;
+    }
+    if (info.controlTypeId == UIA_DocumentControlTypeId && info.isValuePatternAvailable) {
+        return true;
+    }
+    if (!info.ariaRoleLower.empty()) {
+        if (info.ariaRoleLower == L"textbox" ||
+            info.ariaRoleLower == L"searchbox" ||
+            info.ariaRoleLower == L"spinbutton") {
+            return true;
+        }
+        if (info.ariaRoleLower == L"combobox" && info.isValuePatternAvailable) {
+            return true;
+        }
+    }
+    return false;
 }
 
 InteractionMode ScreenReaderContext::ClassifyFocusInfo(const FocusProbeInfo& info) {
@@ -503,6 +634,58 @@ bool ScreenReaderContext::ProbeFocusedElementInfo(FocusProbeInfo& outInfo, HWND&
     return true;
 }
 
+void ScreenReaderContext::ApplyFocusProbeLocked(
+    const FocusProbeInfo& info,
+    HWND rootHwnd,
+    bool fgChanged,
+    bool bypassCooldown)
+{
+    const bool nextCapable = IsBrowseCapableFocus(info);
+    const bool prevEditable = m_focusIsEditableControl.exchange(IsEditableControlFocus(info), std::memory_order_acq_rel);
+    const bool nextEditable = m_focusIsEditableControl.load(std::memory_order_acquire);
+    m_isBrowseCapableApp.store(nextCapable, std::memory_order_release);
+
+    const InteractionMode nextAuto = ClassifyFocusInfo(info);
+    const InteractionMode prevAuto = static_cast<InteractionMode>(
+        m_autoMode.exchange(static_cast<int>(nextAuto), std::memory_order_acq_rel));
+
+    if (prevAuto != nextAuto) {
+        Logger::Instance().LogFormat(
+            "CONTEXT",
+            "Auto mode -> %s (proc=%ls, ctrl=%d, class=%ls, ro=%d, val=%d, aria=%ls)",
+            nextAuto == InteractionMode::Browse ? "Browse" : "Edit",
+            info.processNameLower.c_str(),
+            info.controlTypeId,
+            info.classNameLower.c_str(),
+            info.isReadOnly ? 1 : 0,
+            info.isValuePatternAvailable ? 1 : 0,
+            info.ariaRoleLower.c_str());
+    }
+
+    ManualOverride curOverride = static_cast<ManualOverride>(m_manualOverride.load(std::memory_order_acquire));
+    if (curOverride != ManualOverride::None) {
+        const ULONGLONG elapsed = GetTickCount64() - m_lastManualToggleTick;
+        const bool pastCooldown = bypassCooldown || (elapsed >= kManualToggleCooldownMs);
+        const BrowseSwitchMode switchMode = static_cast<BrowseSwitchMode>(Settings::Instance().GetBrowseSwitchMode());
+
+        bool clearReasonFg = fgChanged && rootHwnd != NULL && rootHwnd != m_overrideRootHwnd && pastCooldown;
+        bool clearReasonAutoTransition = (switchMode == BrowseSwitchMode::AutoAndManual) &&
+                                         (prevAuto != nextAuto) && pastCooldown;
+        bool clearReasonLeftEdit = (switchMode == BrowseSwitchMode::EnterOrHotkeyForEdit) &&
+                                   (curOverride == ManualOverride::ForceEdit) &&
+                                   prevEditable && !nextEditable && pastCooldown;
+
+        if (clearReasonFg || clearReasonAutoTransition || clearReasonLeftEdit) {
+            m_manualOverride.store(static_cast<int>(ManualOverride::None), std::memory_order_release);
+            m_overrideRootHwnd = NULL;
+            Logger::Instance().Log("CONTEXT", clearReasonFg ? "Cleared manual override on foreground window switch"
+                                                            : "Cleared manual override on focus transition");
+        }
+    }
+
+    RecomputeEffectiveModeLocked(true);
+}
+
 void ScreenReaderContext::RefreshProcessAndState(bool forceProbeFocus) {
     ActiveScreenReader detectedReader = DetectRunningScreenReaderProcess();
     ScreenReaderProfile profile = static_cast<ScreenReaderProfile>(Settings::Instance().GetScreenReaderProfile());
@@ -526,34 +709,20 @@ void ScreenReaderContext::RefreshProcessAndState(bool forceProbeFocus) {
     m_activeReader.store(static_cast<int>(resolvedReader), std::memory_order_release);
 
     bool fgChanged = m_pendingForegroundChange.exchange(false, std::memory_order_acq_rel);
-    ManualOverride curOverride = static_cast<ManualOverride>(m_manualOverride.load(std::memory_order_acquire));
-    if (curOverride != ManualOverride::None) {
-        ULONGLONG elapsed = GetTickCount64() - m_lastManualToggleTick;
-        if (fgChanged && rootHwnd != NULL && rootHwnd != m_overrideRootHwnd && elapsed >= kManualToggleCooldownMs) {
-            m_manualOverride.store(static_cast<int>(ManualOverride::None), std::memory_order_release);
-            m_overrideRootHwnd = NULL;
-            Logger::Instance().Log("CONTEXT", "Cleared manual override on foreground window switch");
-        }
-    }
-
     if (shouldProbe) {
-        InteractionMode nextAuto = ClassifyFocusInfo(info);
-        int prevAuto = m_autoMode.exchange(static_cast<int>(nextAuto), std::memory_order_acq_rel);
-        if (prevAuto != static_cast<int>(nextAuto)) {
-            Logger::Instance().LogFormat(
-                "CONTEXT",
-                "Auto mode -> %s (proc=%ls, ctrl=%d, class=%ls, ro=%d, val=%d, aria=%ls)",
-                nextAuto == InteractionMode::Browse ? "Browse" : "Edit",
-                info.processNameLower.c_str(),
-                info.controlTypeId,
-                info.classNameLower.c_str(),
-                info.isReadOnly ? 1 : 0,
-                info.isValuePatternAvailable ? 1 : 0,
-                info.ariaRoleLower.c_str());
+        ApplyFocusProbeLocked(info, rootHwnd, fgChanged, false);
+    } else {
+        ManualOverride curOverride = static_cast<ManualOverride>(m_manualOverride.load(std::memory_order_acquire));
+        if (curOverride != ManualOverride::None) {
+            ULONGLONG elapsed = GetTickCount64() - m_lastManualToggleTick;
+            if (fgChanged && rootHwnd != NULL && rootHwnd != m_overrideRootHwnd && elapsed >= kManualToggleCooldownMs) {
+                m_manualOverride.store(static_cast<int>(ManualOverride::None), std::memory_order_release);
+                m_overrideRootHwnd = NULL;
+                Logger::Instance().Log("CONTEXT", "Cleared manual override on foreground window switch");
+            }
         }
+        RecomputeEffectiveModeLocked(true);
     }
-
-    RecomputeEffectiveModeLocked(true);
 }
 
 DWORD WINAPI ScreenReaderContext::WorkerThreadProc(LPVOID param) {

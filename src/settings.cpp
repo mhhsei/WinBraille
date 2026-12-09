@@ -333,6 +333,19 @@ void Settings::SetBrowseModeAction(int action) {
     WritePrivateProfileStringW(L"General", L"BrowseModeAction", buf, m_iniPath.c_str());
 }
 
+int Settings::GetBrowseSwitchMode() const {
+    int val = GetPrivateProfileIntW(L"General", L"BrowseSwitchMode", 0, m_iniPath.c_str());
+    if (val < 0 || val > 2) return 0;
+    return val;
+}
+
+void Settings::SetBrowseSwitchMode(int mode) {
+    if (mode < 0 || mode > 2) mode = 0;
+    wchar_t buf[16] = { 0 };
+    swprintf_s(buf, L"%d", mode);
+    WritePrivateProfileStringW(L"General", L"BrowseSwitchMode", buf, m_iniPath.c_str());
+}
+
 int Settings::GetScreenReaderProfile() const {
     int val = GetPrivateProfileIntW(L"General", L"ScreenReaderProfile", 0, m_iniPath.c_str());
     if (val < 0 || val > 2) return 0;
